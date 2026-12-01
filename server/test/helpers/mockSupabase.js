@@ -32,6 +32,7 @@ function makeQueryBuilder(result, calls = [], table) {
     // reported `total` a real row count rather than the length of one page.
     select: record('select'),
     eq: record('eq'),
+    neq: record('neq'),
     in: record('in'),
     is: () => builder,
     or: record('or'),

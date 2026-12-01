@@ -246,6 +246,22 @@ questionsRouter.put('/options/:id', requireAdmin, authGate, ownerGate({ resolve:
   if (text !== undefined) updates.text = text
   if (is_correct !== undefined) updates.is_correct = is_correct
 
+  // 'closed' questions must keep exactly one correct option: unmarking the
+  // current one is refused, and marking another one moves the mark.
+  let isClosed = false
+  if (is_correct !== undefined) {
+    const { data: current, error: currentError } = await supabase
+      .from('answer_options')
+      .select('id, question:questions(type)')
+      .eq('id', id)
+      .single()
+    if (currentError || !current) return next(httpError(404, 'Option not found'))
+    isClosed = current.question?.type === 'closed'
+    if (isClosed && is_correct !== true) {
+      return next(httpError(422, 'closed questions must have exactly one correct option'))
+    }
+  }
+
   const { data, error } = await supabase
     .from('answer_options')
     .update(updates)
@@ -254,6 +270,16 @@ questionsRouter.put('/options/:id', requireAdmin, authGate, ownerGate({ resolve:
     .single()
 
   if (error || !data) return next(httpError(404, 'Option not found'))
+
+  if (isClosed) {
+    // shortcut: two statements, not one transaction; a failure here leaves two correct options until the admin clicks again.
+    const { error: clearError } = await supabase
+      .from('answer_options')
+      .update({ is_correct: false })
+      .eq('question_id', data.question_id)
+      .neq('id', id)
+    if (clearError) return next(clearError)
+  }
 
   res.json(data)
 })
