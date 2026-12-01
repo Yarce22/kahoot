@@ -366,13 +366,22 @@ userQuizzesRouter.post('/quizzes/:assignmentId/attempt', async (req, res, next) 
       return next(httpError(409, 'ATTEMPT_EXPIRED'))
     }
 
-    // Resume: identical payload shape to a fresh start, 200 instead of 201.
+    // Resume: identical payload shape to a fresh start, 200 instead of 201,
+    // plus the usuario's own saved answers so the client can show them again.
+    // Never includes is_correct (spec: Structural No-Leak).
     let questions
     try {
       questions = await fetchSerializedQuestions(assignment.quiz_id)
     } catch (err) {
       return next(err)
     }
+
+    const { data: savedRows, error: savedError } = await supabase
+      .from('quiz_attempt_answers')
+      .select('question_id, answer_text, selected_option_id')
+      .eq('attempt_id', existing.id)
+
+    if (savedError) return next(savedError)
 
     return res.status(200).json({
       attempt: {
@@ -381,7 +390,12 @@ userQuizzesRouter.post('/quizzes/:assignmentId/attempt', async (req, res, next) 
         expiresAt: existing.expires_at,
         timeBudgetSeconds: existing.time_budget_seconds
       },
-      questions
+      questions,
+      answers: (savedRows ?? []).map((a) => ({
+        questionId: a.question_id,
+        answerText: a.answer_text,
+        selectedOptionId: a.selected_option_id
+      }))
     })
   }
 
@@ -643,6 +657,13 @@ userQuizzesRouter.post('/attempts/:id/submit', async (req, res, next) => {
     expiresAt: attempt.expires_at
   })
 
+  let allAnswerRows
+  try {
+    allAnswerRows = await fillUnansweredRows(id, questions, answerRows)
+  } catch (err) {
+    return next(err)
+  }
+
   const submittedAt = new Date()
   const status = resolveAttemptStatus({ submittedAt, expiresAt: attempt.expires_at, now: submittedAt })
 
@@ -657,13 +678,6 @@ userQuizzesRouter.post('/attempts/:id/submit', async (req, res, next) => {
   //
   // target_cycle carries the ATTEMPT'S OWN cycle, which is what scopes the
   // assignment write inside the function. Migration 009's reactivation
-  let allAnswerRows
-  try {
-    allAnswerRows = await fillUnansweredRows(id, questions, answerRows)
-  } catch (err) {
-    return next(err)
-  }
-
   // contract says in-progress attempts are intentionally not force-expired:
   // they keep their old cycle and finish normally. Without that scope,
   // submitting a cycle-1 attempt after an admin reactivated the quiz marked

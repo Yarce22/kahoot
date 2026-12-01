@@ -14,6 +14,35 @@
       Cargando…
     </p>
 
+    <!-- Review screen — the only place the exam can be finished. -->
+    <template v-else-if="reviewing">
+      <div class="attempt-header">
+        <span class="badge badge-purple">Revisión de respuestas</span>
+        <span class="badge" :class="remainingSeconds <= 30 ? 'badge-orange' : 'badge-blue'">
+          ⏱ {{ formattedRemaining }}
+        </span>
+      </div>
+
+      <p v-if="answerError" class="error-msg" role="alert">{{ answerError }}</p>
+
+      <div class="review-list">
+        <div v-for="(q, idx) in questions" :key="q.id" class="card review-item">
+          <div style="flex: 1;">
+            <p class="review-question">{{ idx + 1 }}. {{ q.text }}</p>
+            <p v-if="answerSummary(q)" class="review-answer">{{ answerSummary(q) }}</p>
+            <span v-else class="badge badge-orange">Sin responder</span>
+          </div>
+          <button type="button" class="btn btn-ghost review-change" :disabled="frozen" @click="goTo(idx)">
+            Cambiar respuesta
+          </button>
+        </div>
+      </div>
+
+      <button class="btn btn-coral" style="width: 100%; margin-top: 20px;" :disabled="submitting" @click="entregar()">
+        {{ submitting ? 'Terminando…' : 'Terminar examen' }}
+      </button>
+    </template>
+
     <template v-else>
       <div class="attempt-header">
         <span class="badge badge-purple">Pregunta {{ currentIndex + 1 }} de {{ questions.length }}</span>
@@ -29,9 +58,7 @@
           {{ currentQuestion.text }}
         </h2>
 
-        <!-- closed / true_false: single-select — upsert allows resending, so
-             clicking a different option after answering just re-records it,
-             hence no `disabled` lock on already-answered options. -->
+        <!-- closed / true_false: single-select draft, sent on navigation. -->
         <div
           v-if="currentQuestion.type === 'closed' || currentQuestion.type === 'true_false'"
           class="option-list"
@@ -41,80 +68,48 @@
             :key="opt.id"
             type="button"
             class="btn"
-            :class="isSelectedSingle(opt.id) ? 'btn-primary' : 'btn-outline'"
+            :class="currentDraft.selectedOptionId === opt.id ? 'btn-primary' : 'btn-outline'"
             :disabled="frozen"
-            @click="answerSingle(opt.id)"
+            @click="currentDraft.selectedOptionId = opt.id"
           >
             {{ opt.text }}
           </button>
         </div>
 
-        <!-- multiple: checkboxes + explicit send — can't auto-submit on a
-             single click since several options may need to be picked first. -->
         <div v-else-if="currentQuestion.type === 'multiple'" class="option-list">
           <label v-for="opt in currentQuestion.options" :key="opt.id" class="checkbox-row">
-            <input type="checkbox" :value="opt.id" v-model="multiSelection" :disabled="frozen" />
+            <input type="checkbox" :value="opt.id" v-model="currentDraft.selectedOptionIds" :disabled="frozen" />
             {{ opt.text }}
           </label>
-          <button
-            type="button"
-            class="btn btn-primary"
-            style="margin-top: 12px;"
-            :disabled="frozen || multiSelection.length === 0"
-            @click="answerMultiple"
-          >
-            Enviar respuesta
-          </button>
         </div>
 
-        <!-- open -->
         <div v-else class="open-answer">
           <input
-            v-model="openText"
+            v-model="currentDraft.answerText"
             class="input-sm"
             type="text"
             placeholder="Escribí tu respuesta…"
             maxlength="500"
             :disabled="frozen"
           />
-          <button
-            type="button"
-            class="btn btn-primary"
-            style="margin-top: 12px;"
-            :disabled="frozen"
-            @click="answerOpen"
-          >
-            Enviar respuesta
-          </button>
         </div>
-
-        <p v-if="answeredThisSession[currentQuestion.id]" class="answered-note" role="status">
-          ✅ Respuesta registrada
-        </p>
       </div>
 
+      <!-- Every navigation saves the current answer first. -->
       <div class="attempt-nav">
-        <button class="btn btn-ghost" :disabled="currentIndex === 0" @click="currentIndex--">
+        <button class="btn btn-ghost" :disabled="currentIndex === 0 || saving" @click="prev">
           ← Anterior
         </button>
-        <button class="btn btn-ghost" :disabled="currentIndex === questions.length - 1" @click="currentIndex++">
-          Siguiente →
+        <button class="btn btn-primary" :disabled="saving" @click="next">
+          {{ nextLabel }}
         </button>
       </div>
-
-      <!-- Entregar examen — visible from ANY question, not gated on having
-           answered every one (partial submission is a legitimate
-           server-supported outcome). confirm()-gated: an irreversible
-           action, same pattern as QuizListView.vue's remove(). -->
-      <button class="btn btn-coral" style="width: 100%; margin-top: 20px;" :disabled="submitting" @click="entregar()">
-        {{ submitting ? 'Entregando…' : 'Entregar examen' }}
-      </button>
     </template>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserQuizzesStore } from '../../stores/userQuizzes.js'
 
@@ -128,22 +123,23 @@ const currentIndex = ref(0)
 const loadError = ref('')
 const answerError = ref('')
 const submitting = ref(false)
+const saving = ref(false)
+const reviewing = ref(false)
+// Set when a question was opened from the review screen: its next button
+// goes straight back to the review instead of to the following question.
+const returnToReview = ref(false)
 
 // frozen — set once an answer attempt comes back 409 ATTEMPT_EXPIRED/
 // ATTEMPT_NOT_IN_PROGRESS: the server has stopped accepting answers, so
-// further clicks would just 409 again. Entregar stays enabled — submitting
-// a frozen attempt is exactly what routes the usuario to their result.
+// navigation stops trying to save. Finishing stays enabled — submitting a
+// frozen attempt is exactly what routes the usuario to their result.
 const frozen = ref(false)
 
-// answeredThisSession — questionId -> the answer payload just sent, purely
-// local UI state for THIS session. Does not rehydrate from anything on
-// mount (documented contract gap: GET/POST attempt never returns previously
-// recorded answers for a resumed in-progress attempt), so a reload loses it
-// by design, not by bug.
-const answeredThisSession = ref({})
-
-const multiSelection = ref([])
-const openText = ref('')
+// drafts — questionId -> the answer being edited. saved — questionId -> the
+// JSON of the last payload the server accepted, so unchanged answers are not
+// re-sent on every navigation.
+const drafts = ref({})
+const saved = {}
 
 const remainingSeconds = ref(0)
 let timerHandle = null
@@ -152,10 +148,57 @@ let timerHandle = null
 let autoSubmitted = false
 
 const currentQuestion = computed(() => questions.value[currentIndex.value])
+const currentDraft = computed(() => drafts.value[currentQuestion.value?.id] ?? {})
+const isLast = computed(() => currentIndex.value === questions.value.length - 1)
+const nextLabel = computed(() => {
+  if (returnToReview.value) return 'Guardar y volver a la revisión'
+  return isLast.value ? 'Enviar' : 'Siguiente →'
+})
 
-function isSelectedSingle(optionId) {
-  const q = currentQuestion.value
-  return q && answeredThisSession.value[q.id]?.selectedOptionId === optionId
+function emptyDraft(q) {
+  if (q.type === 'multiple') return { selectedOptionIds: [] }
+  if (q.type === 'open') return { answerText: '' }
+  return { selectedOptionId: null }
+}
+
+// payloadFor — the POST /answers body for a question, or null when nothing
+// has been picked/typed yet.
+function payloadFor(q) {
+  const d = drafts.value[q.id]
+  if (q.type === 'multiple') {
+    return d.selectedOptionIds.length ? { questionId: q.id, selectedOptionIds: [...d.selectedOptionIds] } : null
+  }
+  if (q.type === 'open') {
+    const text = d.answerText.trim()
+    return text ? { questionId: q.id, answerText: text } : null
+  }
+  return d.selectedOptionId ? { questionId: q.id, selectedOptionId: d.selectedOptionId } : null
+}
+
+function answerSummary(q) {
+  const p = payloadFor(q)
+  if (!p) return null
+  if (p.answerText) return p.answerText
+  const ids = p.selectedOptionIds ?? [p.selectedOptionId]
+  return q.options.filter((o) => ids.includes(o.id)).map((o) => o.text).join(', ')
+}
+
+// hydrate — rebuilds drafts from the answers a resumed attempt already has
+// on the server, so the review screen survives a reload.
+function hydrate(answers) {
+  const byId = Object.fromEntries(questions.value.map((q) => [q.id, q]))
+  for (const a of answers ?? []) {
+    const q = byId[a.questionId]
+    if (!q) continue
+    if (q.type === 'open') drafts.value[q.id].answerText = a.answerText ?? ''
+    else if (q.type === 'multiple') {
+      // shortcut: the server stores a multiple answer as joined option texts, so an option whose text contains ', ' won't rehydrate; store ids if that ever matters.
+      const texts = (a.answerText ?? '').split(', ')
+      drafts.value[q.id].selectedOptionIds = q.options.filter((o) => texts.includes(o.text)).map((o) => o.id)
+    } else drafts.value[q.id].selectedOptionId = a.selectedOptionId
+    const p = payloadFor(q)
+    if (p) saved[q.id] = JSON.stringify(p)
+  }
 }
 
 function computeRemaining() {
@@ -178,6 +221,8 @@ onMounted(async () => {
     // itself isn't guaranteed sorted, so this view sorts once rather than
     // trusting array order.
     questions.value = [...(res.questions ?? [])].sort((a, b) => a.orderIndex - b.orderIndex)
+    drafts.value = Object.fromEntries(questions.value.map((q) => [q.id, emptyDraft(q)]))
+    hydrate(res.answers)
     remainingSeconds.value = computeRemaining()
     timerHandle = setInterval(tick, 1000)
   } catch (e) {
@@ -200,42 +245,59 @@ function tick() {
   }
 }
 
-// Reset per-question drafts on navigation, prefilling from anything already
-// sent this session so revisiting a question shows what was picked (upsert
-// makes resending harmless if they change their mind again).
-watch(currentIndex, () => {
+// saveCurrent — sends the current question's answer if it changed since the
+// last accepted save. Returns false (and shows the error) when the save
+// failed, so navigation stays on the question instead of losing the answer.
+async function saveCurrent() {
   const q = currentQuestion.value
-  const prev = q && answeredThisSession.value[q.id]
-  multiSelection.value = prev?.selectedOptionIds ? [...prev.selectedOptionIds] : []
-  openText.value = prev?.answerText ?? ''
-})
+  if (frozen.value || !q) return true
+  const payload = payloadFor(q)
+  // A cleared answer that was saved before is re-sent empty so the server
+  // doesn't keep the old one.
+  const body = payload ?? (saved[q.id] ? { questionId: q.id, ...emptyDraft(q) } : null)
+  if (!body || saved[q.id] === JSON.stringify(body)) return true
 
-async function recordAnswer(payload) {
-  if (frozen.value) return
   answerError.value = ''
+  saving.value = true
   try {
-    await store.submitAnswer(attempt.value.id, payload)
-    answeredThisSession.value = { ...answeredThisSession.value, [payload.questionId]: payload }
+    await store.submitAnswer(attempt.value.id, body)
+    saved[q.id] = JSON.stringify(body)
+    return true
   } catch (e) {
     if (e.message === 'ATTEMPT_EXPIRED' || e.message === 'ATTEMPT_NOT_IN_PROGRESS') {
       frozen.value = true
-      answerError.value = 'Se acabó el tiempo para responder. Podés entregar el examen para ver tu resultado.'
-    } else {
-      answerError.value = e.message
+      answerError.value = 'Se acabó el tiempo para responder. Podés terminar el examen para ver tu resultado.'
+      reviewing.value = true
+      return false
     }
+    answerError.value = e.message
+    return false
+  } finally {
+    saving.value = false
   }
 }
 
-function answerSingle(optionId) {
-  recordAnswer({ questionId: currentQuestion.value.id, selectedOptionId: optionId })
+async function next() {
+  if (!(await saveCurrent())) return
+  if (returnToReview.value || isLast.value) {
+    returnToReview.value = false
+    reviewing.value = true
+  } else {
+    currentIndex.value++
+  }
 }
 
-function answerMultiple() {
-  recordAnswer({ questionId: currentQuestion.value.id, selectedOptionIds: [...multiSelection.value] })
+async function prev() {
+  if (!(await saveCurrent())) return
+  returnToReview.value = false
+  currentIndex.value--
 }
 
-function answerOpen() {
-  recordAnswer({ questionId: currentQuestion.value.id, answerText: openText.value.trim() })
+function goTo(idx) {
+  answerError.value = ''
+  currentIndex.value = idx
+  returnToReview.value = true
+  reviewing.value = false
 }
 
 // entregar — POST /submit. `auto` distinguishes the countdown's best-effort
@@ -243,7 +305,9 @@ function answerOpen() {
 // button's explicit, confirm()-gated call.
 async function entregar(auto = false) {
   if (submitting.value) return
-  if (!auto && !confirm('¿Entregar el examen? No vas a poder modificar tus respuestas después.')) return
+  const unanswered = questions.value.filter((q) => !payloadFor(q)).length
+  const warning = unanswered ? ` Tenés ${unanswered} pregunta(s) sin responder.` : ''
+  if (!auto && !confirm(`¿Terminar el examen?${warning} No vas a poder modificar tus respuestas después.`)) return
 
   submitting.value = true
   try {
@@ -303,17 +367,43 @@ async function entregar(auto = false) {
   flex-direction: column;
 }
 
-.answered-note {
-  margin-top: 14px;
-  font-family: 'Nunito', sans-serif;
-  font-weight: 700;
-  font-size: 13px;
-  color: var(--accent-green);
-}
-
 .attempt-nav {
   display: flex;
   justify-content: space-between;
   gap: 12px;
+}
+
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.review-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.review-question {
+  font-family: 'Nunito', sans-serif;
+  font-weight: 800;
+  font-size: 14px;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+
+.review-answer {
+  font-family: 'Nunito', sans-serif;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.review-change {
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 6px 10px;
 }
 </style>
