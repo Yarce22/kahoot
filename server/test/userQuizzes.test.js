@@ -530,6 +530,7 @@ test('POST /api/user/quizzes/:assignmentId/attempt — an expiry re-read that ma
     { table: 'quiz_attempts', result: { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } } }
   ])
   try {
+    { table: 'quiz_attempt_answers', result: { data: null, error: null } }, // blank rows for unanswered questions
     const res = await request(buildApp())
       .post(`/api/user/quizzes/${ASSIGNMENT_UUID}/attempt`)
       .set('Authorization', `Bearer ${userToken()}`)
@@ -557,6 +558,7 @@ test('POST /api/user/quizzes/:assignmentId/attempt — an expiry re-read that fa
     { table: 'quiz_attempts', result: { data: null, error: { code: '08006', message: 'connection failure' } } }
   ])
   try {
+    { table: 'quiz_attempt_answers', result: { data: null, error: null } }, // blank rows for unanswered questions
     const res = await request(buildApp())
       .post(`/api/user/quizzes/${ASSIGNMENT_UUID}/attempt`)
       .set('Authorization', `Bearer ${userToken()}`)
@@ -586,6 +588,7 @@ test('POST /api/user/quizzes/:assignmentId/attempt — an expiry re-read that st
     { table: 'quiz_attempts', result: { data: { id: 'attempt-1', status: 'in_progress' }, error: null } }
   ])
   try {
+    { table: 'quiz_attempt_answers', result: { data: null, error: null } }, // blank rows for unanswered questions
     const res = await request(buildApp())
       .post(`/api/user/quizzes/${ASSIGNMENT_UUID}/attempt`)
       .set('Authorization', `Bearer ${userToken()}`)
@@ -1253,6 +1256,39 @@ test('POST /api/user/attempts/:id/submit — the RPC\'s attempt_not_in_progress 
   // A concurrent submit that won the race is the RPC's own no-rows-updated
   // case; the route must report it the same way its pre-check does.
   const restore = mockSupabaseSequence([
+test('POST /api/user/attempts/:id/submit — records a blank, incorrect row for every unanswered question', async () => {
+  const restore = mockSupabaseSequence([
+    { table: 'users', result: { data: USER, error: null } },
+    { table: 'quiz_attempts', result: { data: { id: ATTEMPT_UUID, assignment_id: ASSIGNMENT_UUID, quiz_id: 'quiz-1', user_id: USER.id, cycle: 1, status: 'in_progress', expires_at: '2030-01-01T00:00:00.000Z', submitted_at: null }, error: null } },
+    { table: 'questions', result: { data: [{ id: 'q1', text: 'Q1?', type: 'open' }, { id: 'q2', text: 'Q2?', type: 'closed' }], error: null } },
+    { table: 'quiz_attempt_answers', result: { data: [{ question_id: 'q1', answer_text: 'Yes', is_correct: true, answered_at: '2026-01-01T00:01:00.000Z' }], error: null } },
+    { table: 'quiz_attempt_answers', result: { data: null, error: null } },
+    { rpc: 'complete_quiz_attempt', result: { data: null, error: null } }
+  ])
+  try {
+    const res = await request(buildApp())
+      .post(`/api/user/attempts/${ATTEMPT_UUID}/submit`)
+      .set('Authorization', `Bearer ${userToken()}`)
+    assert.equal(res.status, 200)
+
+    const upsert = restore.calls.find((c) => c.method === 'upsert')
+    assert.equal(upsert.args[0].length, 1)
+    assert.equal(upsert.args[0][0].question_id, 'q2')
+    assert.equal(upsert.args[0][0].is_correct, false)
+    assert.equal(upsert.args[0][0].answer_text, null)
+    // A real answer that raced in is never overwritten by the blank.
+    assert.deepEqual(upsert.args[1], { onConflict: 'attempt_id,question_id', ignoreDuplicates: true })
+
+    assert.equal(res.body.result.correctCount, 1)
+    assert.equal(res.body.result.answers.length, 2)
+    assert.deepEqual(res.body.result.answers.find((a) => a.questionId === 'q2'), {
+      questionId: 'q2', questionText: 'Q2?', questionType: 'closed', answerText: null, isCorrect: false
+    })
+  } finally {
+    restore()
+  }
+})
+
     { table: 'users', result: { data: USER, error: null } },
     { table: 'quiz_attempts', result: { data: { id: ATTEMPT_UUID, assignment_id: ASSIGNMENT_UUID, quiz_id: 'quiz-1', user_id: USER.id, cycle: 1, status: 'in_progress', expires_at: '2030-01-01T00:00:00.000Z', submitted_at: null }, error: null } },
     { table: 'questions', result: { data: [{ id: 'q1', text: 'Q1?' }], error: null } },
@@ -1261,6 +1297,7 @@ test('POST /api/user/attempts/:id/submit — the RPC\'s attempt_not_in_progress 
   ])
   try {
     const res = await request(buildApp())
+    { table: 'quiz_attempt_answers', result: { data: null, error: null } }, // blank rows for unanswered questions
       .post(`/api/user/attempts/${ATTEMPT_UUID}/submit`)
       .set('Authorization', `Bearer ${userToken()}`)
     assert.equal(res.status, 409)

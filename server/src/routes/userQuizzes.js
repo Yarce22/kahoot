@@ -172,6 +172,27 @@ async function fetchGradingInputs(quizId, attemptId) {
   return { questions: questions ?? [], answerRows: answerRows ?? [] }
 }
 
+// fillUnansweredRows — records one blank, incorrect row for every question the
+// usuario left unanswered, so every question of a finalized attempt is on
+// record (and an admin can later re-grade it). ignoreDuplicates keeps a real
+// answer that raced in. Returns answerRows plus the blank rows.
+async function fillUnansweredRows(attemptId, questions, answerRows) {
+  const answered = new Set(answerRows.map((a) => a.question_id))
+  const answeredAt = new Date().toISOString()
+  const blanks = questions
+    .filter((q) => !answered.has(q.id))
+    .map((q) => ({ attempt_id: attemptId, question_id: q.id, answer_text: null, selected_option_id: null, is_correct: false, answered_at: answeredAt }))
+
+  if (blanks.length === 0) return answerRows
+
+  const { error } = await supabase
+    .from('quiz_attempt_answers')
+    .upsert(blanks, { onConflict: 'attempt_id,question_id', ignoreDuplicates: true })
+  if (error) throw error
+
+  return [...answerRows, ...blanks]
+}
+
 // POST /api/user/quizzes/:assignmentId/attempt — start a new attempt, or
 // idempotently resume the current-cycle one if it is already in_progress
 // (design D7: resume-on-restart is a UX call, not a security one — the
@@ -264,6 +285,7 @@ userQuizzesRouter.post('/quizzes/:assignmentId/attempt', async (req, res, next) 
           answers: answerRows.map((a) => ({ isCorrect: a.is_correct, answeredAt: a.answered_at })),
           expiresAt: existing.expires_at
         })
+        await fillUnansweredRows(existing.id, questions, answerRows)
       } catch (err) {
         return next(err)
       }
@@ -635,6 +657,13 @@ userQuizzesRouter.post('/attempts/:id/submit', async (req, res, next) => {
   //
   // target_cycle carries the ATTEMPT'S OWN cycle, which is what scopes the
   // assignment write inside the function. Migration 009's reactivation
+  let allAnswerRows
+  try {
+    allAnswerRows = await fillUnansweredRows(id, questions, answerRows)
+  } catch (err) {
+    return next(err)
+  }
+
   // contract says in-progress attempts are intentionally not force-expired:
   // they keep their old cycle and finish normally. Without that scope,
   // submitting a cycle-1 attempt after an admin reactivated the quiz marked
@@ -668,7 +697,7 @@ userQuizzesRouter.post('/attempts/:id/submit', async (req, res, next) => {
       correctCount: graded.correctCount,
       scorePercent: graded.scorePercent,
       submittedAt: submittedAt.toISOString(),
-      answers: buildAnswersDetail(questions, answerRows)
+      answers: buildAnswersDetail(questions, allAnswerRows)
     }
   })
 })
