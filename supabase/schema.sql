@@ -204,6 +204,21 @@ CREATE TABLE users (
 
 CREATE INDEX idx_users_punto_de_venta ON users(punto_de_venta);
 
+-- usuario password reset tokens (migration 017). Mirrors password_reset_tokens:
+-- only the SHA-256 digest of the raw token is stored. RLS on with no policies;
+-- the server's secret key bypasses it.
+CREATE TABLE user_password_reset_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX idx_user_password_reset_tokens_user ON user_password_reset_tokens(user_id);
+ALTER TABLE user_password_reset_tokens ENABLE ROW LEVEL SECURITY;
+
 -- quiz <-> user assignments. UNIQUE (quiz_id, user_id) keeps exactly one
 -- live row per pair — a reactivation advances `cycle` in place instead of
 -- inserting a duplicate.
