@@ -25,6 +25,12 @@ export const useAttemptsStore = defineStore('attempts', {
     async fetchAttempt(id) {
       const api = useAdminApi()
       return api.get(`/api/attempts/${id}`)
+    },
+    // overrideAnswer — PATCH /api/attempts/:id/answers/:questionId; returns
+    // the recomputed { correctCount, totalQuestions, scorePercent }.
+    async overrideAnswer(attemptId, questionId, isCorrect) {
+      const api = useAdminApi()
+      return api.patch(`/api/attempts/${attemptId}/answers/${questionId}`, { isCorrect })
     }
   }
 })

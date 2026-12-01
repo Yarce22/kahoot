@@ -172,6 +172,27 @@ async function fetchGradingInputs(quizId, attemptId) {
   return { questions: questions ?? [], answerRows: answerRows ?? [] }
 }
 
+// fillUnansweredRows — records one blank, incorrect row for every question the
+// usuario left unanswered, so every question of a finalized attempt is on
+// record (and an admin can later re-grade it). ignoreDuplicates keeps a real
+// answer that raced in. Returns answerRows plus the blank rows.
+async function fillUnansweredRows(attemptId, questions, answerRows) {
+  const answered = new Set(answerRows.map((a) => a.question_id))
+  const answeredAt = new Date().toISOString()
+  const blanks = questions
+    .filter((q) => !answered.has(q.id))
+    .map((q) => ({ attempt_id: attemptId, question_id: q.id, answer_text: null, selected_option_id: null, is_correct: false, answered_at: answeredAt }))
+
+  if (blanks.length === 0) return answerRows
+
+  const { error } = await supabase
+    .from('quiz_attempt_answers')
+    .upsert(blanks, { onConflict: 'attempt_id,question_id', ignoreDuplicates: true })
+  if (error) throw error
+
+  return [...answerRows, ...blanks]
+}
+
 // POST /api/user/quizzes/:assignmentId/attempt — start a new attempt, or
 // idempotently resume the current-cycle one if it is already in_progress
 // (design D7: resume-on-restart is a UX call, not a security one — the
@@ -264,6 +285,7 @@ userQuizzesRouter.post('/quizzes/:assignmentId/attempt', async (req, res, next) 
           answers: answerRows.map((a) => ({ isCorrect: a.is_correct, answeredAt: a.answered_at })),
           expiresAt: existing.expires_at
         })
+        await fillUnansweredRows(existing.id, questions, answerRows)
       } catch (err) {
         return next(err)
       }
@@ -344,13 +366,22 @@ userQuizzesRouter.post('/quizzes/:assignmentId/attempt', async (req, res, next) 
       return next(httpError(409, 'ATTEMPT_EXPIRED'))
     }
 
-    // Resume: identical payload shape to a fresh start, 200 instead of 201.
+    // Resume: identical payload shape to a fresh start, 200 instead of 201,
+    // plus the usuario's own saved answers so the client can show them again.
+    // Never includes is_correct (spec: Structural No-Leak).
     let questions
     try {
       questions = await fetchSerializedQuestions(assignment.quiz_id)
     } catch (err) {
       return next(err)
     }
+
+    const { data: savedRows, error: savedError } = await supabase
+      .from('quiz_attempt_answers')
+      .select('question_id, answer_text, selected_option_id')
+      .eq('attempt_id', existing.id)
+
+    if (savedError) return next(savedError)
 
     return res.status(200).json({
       attempt: {
@@ -359,7 +390,12 @@ userQuizzesRouter.post('/quizzes/:assignmentId/attempt', async (req, res, next) 
         expiresAt: existing.expires_at,
         timeBudgetSeconds: existing.time_budget_seconds
       },
-      questions
+      questions,
+      answers: (savedRows ?? []).map((a) => ({
+        questionId: a.question_id,
+        answerText: a.answer_text,
+        selectedOptionId: a.selected_option_id
+      }))
     })
   }
 
@@ -621,6 +657,13 @@ userQuizzesRouter.post('/attempts/:id/submit', async (req, res, next) => {
     expiresAt: attempt.expires_at
   })
 
+  let allAnswerRows
+  try {
+    allAnswerRows = await fillUnansweredRows(id, questions, answerRows)
+  } catch (err) {
+    return next(err)
+  }
+
   const submittedAt = new Date()
   const status = resolveAttemptStatus({ submittedAt, expiresAt: attempt.expires_at, now: submittedAt })
 
@@ -668,7 +711,7 @@ userQuizzesRouter.post('/attempts/:id/submit', async (req, res, next) => {
       correctCount: graded.correctCount,
       scorePercent: graded.scorePercent,
       submittedAt: submittedAt.toISOString(),
-      answers: buildAnswersDetail(questions, answerRows)
+      answers: buildAnswersDetail(questions, allAnswerRows)
     }
   })
 })

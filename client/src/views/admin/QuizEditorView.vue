@@ -87,9 +87,10 @@
               <ul v-if="q.type === 'closed' || q.type === 'multiple'" class="options-list">
                 <li v-for="opt in (q.options || [])" :key="opt.id" class="option-row">
                   <input
-                    type="checkbox"
+                    :type="q.type === 'closed' ? 'radio' : 'checkbox'"
+                    :name="`correct-${q.id}`"
                     :checked="opt.is_correct"
-                    @change="toggleOption(opt, q.id)"
+                    @change="q.type === 'closed' ? setCorrectExisting(opt, q) : toggleOption(opt, q.id)"
                   />
                   <span :style="opt.is_correct ? 'color: var(--accent-green); font-weight: 700;' : ''">{{ opt.text }}</span>
                   <button class="btn-icon btn-delete" style="padding: 4px 8px; font-size: 12px;" @click="removeOption(opt.id, q.id)">✕</button>
@@ -446,6 +447,14 @@ async function saveQuestion(id) {
   const payload = { ...editQuestionForm.value }
   if (payload.type === 'true_false') payload.correct_answer = editTfCorrect.value
   else if (payload.type === 'open') payload.correct_answer = editOpenCorrect.value.trim()
+  else if (payload.type === 'closed') {
+    // Switching to 'closed' (e.g. from 'multiple') must leave exactly one correct option.
+    const opts = questions.value.find(q => q.id === id)?.options || []
+    if (opts.length >= 2 && opts.filter(o => o.is_correct).length !== 1) {
+      const keep = Math.max(0, opts.findIndex(o => o.is_correct))
+      payload.options = opts.map((o, i) => ({ text: o.text, is_correct: i === keep }))
+    }
+  }
   await store.updateQuestion(id, payload)
   await store.fetchQuiz(quizId.value)
   questions.value = store.activeQuiz?.questions || []
@@ -469,6 +478,13 @@ async function addOption(question) {
 async function toggleOption(opt, questionId) {
   await store.updateOption(opt.id, questionId, { text: opt.text, is_correct: !opt.is_correct })
   opt.is_correct = !opt.is_correct
+}
+
+// 'closed' keeps exactly one correct option: the server moves the mark, so
+// mirror that locally.
+async function setCorrectExisting(opt, question) {
+  await store.updateOption(opt.id, question.id, { text: opt.text, is_correct: true })
+  question.options.forEach(o => { o.is_correct = o.id === opt.id })
 }
 
 async function removeOption(id, questionId) {

@@ -129,6 +129,7 @@ test('attempt lifecycle — an attempt expired by the usuario resume path is wha
     // through the same complete_quiz_attempt RPC an explicit submit uses.
     { table: 'questions', result: { data: [{ id: 'q1', text: 'Q1?' }, { id: 'q2', text: 'Q2?' }], error: null } },
     { table: 'quiz_attempt_answers', result: { data: [{ question_id: 'q1', answer_text: 'Yes', is_correct: true, answered_at: '2020-01-01T00:01:00.000Z' }], error: null } },
+    { table: 'quiz_attempt_answers', result: { data: null, error: null } }, // blank rows for unanswered questions
     { rpc: 'complete_quiz_attempt', result: { data: null, error: null } },
     { table: 'admins', result: { data: SUPER, error: null } },
     {
@@ -197,6 +198,7 @@ test('attempt lifecycle — an assignment whose current-cycle attempt just expir
     // Zero answers — the worst case for the roster: this usuario did nothing
     // at all, so reporting them as 'completed' is a pure false positive.
     { table: 'quiz_attempt_answers', result: { data: [], error: null } },
+    { table: 'quiz_attempt_answers', result: { data: null, error: null } }, // blank rows for unanswered questions
     { rpc: 'complete_quiz_attempt', result: { data: null, error: null } },
     { table: 'admins', result: { data: SUPER, error: null } },
     {
@@ -343,7 +345,8 @@ test('attempt lifecycle — an in-progress attempt on the OLD cycle keeps its ow
         error: null
       }
     },
-    { table: 'quiz_attempt_answers', result: { data: [], error: null } }
+    { table: 'quiz_attempt_answers', result: { data: [], error: null } },
+    { table: 'questions', result: { data: [], error: null } }
   ])
   try {
     const res = await request(buildApp())

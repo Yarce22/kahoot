@@ -206,13 +206,23 @@ attemptsRouter.get('/:id', async (req, res, next) => {
 
   const { data: answers, error: answersError } = await supabase
     .from('quiz_attempt_answers')
-    .select('question_id, answer_text, selected_option_id, is_correct, question:questions(id, text, type)')
+    .select('question_id, answer_text, selected_option_id, is_correct')
     .eq('attempt_id', id)
 
   if (answersError) return next(answersError)
 
-  const rows = answers ?? []
-  const questionIds = [...new Set(rows.map((a) => a.question_id))]
+  // Every question of the quiz is listed, answered or not, so an admin can
+  // re-grade any of them (older attempts have no row for unanswered ones).
+  const { data: questions, error: questionsError } = await supabase
+    .from('questions')
+    .select('id, text, type, order_index')
+    .eq('quiz_id', attempt.quiz_id)
+    .order('order_index', { ascending: true })
+
+  if (questionsError) return next(questionsError)
+
+  const answerByQuestion = Object.fromEntries((answers ?? []).map((a) => [a.question_id, a]))
+  const questionIds = (questions ?? []).map((q) => q.id)
   let correctTextsByQuestion = {}
 
   if (questionIds.length > 0) {
@@ -232,13 +242,82 @@ attemptsRouter.get('/:id', async (req, res, next) => {
 
   res.json({
     ...serializeAttemptRow(attempt),
-    answers: rows.map((a) => ({
-      questionId: a.question_id,
-      questionText: a.question?.text ?? null,
-      questionType: a.question?.type ?? null,
-      answerText: a.answer_text,
-      isCorrect: a.is_correct,
-      correctAnswer: (correctTextsByQuestion[a.question_id] ?? []).join(', ') || null
-    }))
+    answers: (questions ?? []).map((q) => {
+      const a = answerByQuestion[q.id]
+      return {
+        questionId: q.id,
+        questionText: q.text,
+        questionType: q.type,
+        answerText: a?.answer_text ?? null,
+        isCorrect: a ? a.is_correct : null,
+        correctAnswer: (correctTextsByQuestion[q.id] ?? []).join(', ') || null
+      }
+    })
   })
+})
+
+// PATCH /api/attempts/:id/answers/:questionId — an admin overrides the verdict
+// of one question of a finalized attempt, and the attempt's score is
+// recomputed from the stored verdicts. Same store scoping and 404 contract as
+// GET /:id.
+attemptsRouter.patch('/:id/answers/:questionId', async (req, res, next) => {
+  const { id, questionId } = req.params
+  const { isCorrect } = req.body ?? {}
+
+  if (!UUID_RE.test(id)) return next(httpError(404, 'Attempt not found'))
+  if (!UUID_RE.test(questionId)) return next(httpError(404, 'Question not found'))
+  if (typeof isCorrect !== 'boolean') return next(httpError(400, 'isCorrect must be a boolean'))
+
+  const { data: attempt, error } = await supabase
+    .from('quiz_attempts')
+    .select('id, quiz_id, status, total_questions, user:users(punto_de_venta)')
+    .eq('id', id)
+    .single()
+
+  if (isNoRowsReturned(error) || (!error && !attempt)) return next(httpError(404, 'Attempt not found'))
+  if (error) return next(error)
+
+  if (req.admin.role !== 'superadmin' && attempt.user?.punto_de_venta !== req.admin.punto_de_venta) {
+    return next(httpError(404, 'Attempt not found'))
+  }
+
+  // An in-progress attempt is still being answered and has no score yet.
+  if (attempt.status === 'in_progress') return next(httpError(409, 'ATTEMPT_IN_PROGRESS'))
+
+  const { data: question, error: questionError } = await supabase
+    .from('questions')
+    .select('id')
+    .eq('id', questionId)
+    .eq('quiz_id', attempt.quiz_id)
+    .single()
+
+  if (isNoRowsReturned(questionError) || (!questionError && !question)) return next(httpError(404, 'Question not found'))
+  if (questionError) return next(questionError)
+
+  // Upsert, not update: older attempts have no row for unanswered questions.
+  const { error: upsertError } = await supabase
+    .from('quiz_attempt_answers')
+    .upsert({ attempt_id: id, question_id: questionId, is_correct: isCorrect }, { onConflict: 'attempt_id,question_id' })
+
+  if (upsertError) return next(upsertError)
+
+  const { data: verdicts, error: verdictsError } = await supabase
+    .from('quiz_attempt_answers')
+    .select('is_correct')
+    .eq('attempt_id', id)
+
+  if (verdictsError) return next(verdictsError)
+
+  const totalQuestions = attempt.total_questions ?? 0
+  const correctCount = (verdicts ?? []).filter((v) => v.is_correct).length
+  const scorePercent = totalQuestions === 0 ? 0 : Math.round((correctCount / totalQuestions) * 100)
+
+  const { error: updateError } = await supabase
+    .from('quiz_attempts')
+    .update({ correct_count: correctCount, score_percent: scorePercent })
+    .eq('id', id)
+
+  if (updateError) return next(updateError)
+
+  res.json({ questionId, isCorrect, correctCount, totalQuestions, scorePercent })
 })
