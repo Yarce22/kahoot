@@ -45,6 +45,7 @@
         <h2 class="nunito" style="font-weight: 800; font-size: 18px; color: var(--text-primary); margin-bottom: 16px;">
           Respuestas
         </h2>
+        <p v-if="overrideError" class="error-msg" role="alert">{{ overrideError }}</p>
         <div v-if="attempt.answers.length" style="display: flex; flex-direction: column; gap: 8px;">
           <div
             v-for="ans in attempt.answers"
@@ -63,10 +64,19 @@
             <div style="flex: 1;">
               <p class="answer-question">{{ ans.questionText }}</p>
               <p class="answer-text">{{ ans.answerText || '(sin respuesta)' }}</p>
-              <p v-if="ans.isCorrect === false && ans.correctAnswer" class="answer-correct">
+              <p v-if="ans.isCorrect !== true && ans.correctAnswer" class="answer-correct">
                 Correcta: {{ ans.correctAnswer }}
               </p>
             </div>
+            <button
+              v-if="attempt.status !== 'in_progress'"
+              type="button"
+              class="btn btn-ghost override-btn"
+              :disabled="savingId === ans.questionId"
+              @click="override(ans, !ans.isCorrect)"
+            >
+              {{ ans.isCorrect ? 'Marcar incorrecta' : 'Marcar correcta' }}
+            </button>
           </div>
         </div>
         <p v-else style="color: var(--text-muted); font-family: 'Nunito', sans-serif; font-weight: 700; font-size: 14px; text-align: center; padding: 20px 0;">
@@ -107,6 +117,24 @@ onMounted(async () => {
     loading.value = false
   }
 })
+
+const savingId = ref(null)
+const overrideError = ref('')
+
+async function override(ans, isCorrect) {
+  savingId.value = ans.questionId
+  overrideError.value = ''
+  try {
+    const res = await store.overrideAnswer(attemptId, ans.questionId, isCorrect)
+    ans.isCorrect = res.isCorrect
+    attempt.value.correctCount = res.correctCount
+    attempt.value.scorePercent = res.scorePercent
+  } catch (e) {
+    overrideError.value = `Error actualizando la respuesta: ${e.message}`
+  } finally {
+    savingId.value = null
+  }
+}
 
 function formatDate(iso) {
   const d = new Date(iso)
@@ -163,6 +191,12 @@ function formatDate(iso) {
   font-weight: 700;
   font-size: 14px;
   color: var(--text-primary);
+}
+
+.override-btn {
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 6px 10px;
 }
 
 .answer-correct {

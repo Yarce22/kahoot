@@ -549,7 +549,17 @@ test('GET /api/attempts/:id — an in-scope attempt includes correctAnswer per a
       table: 'quiz_attempt_answers',
       result: {
         data: [
-          { question_id: 'question-1', answer_text: 'Paris', selected_option_id: null, is_correct: false, question: { id: 'question-1', text: 'Capital of France?', type: 'open' } }
+          { question_id: 'question-1', answer_text: 'Paris', selected_option_id: null, is_correct: false }
+        ],
+        error: null
+      }
+    },
+    {
+      table: 'questions',
+      result: {
+        data: [
+          { id: 'question-1', text: 'Capital of France?', type: 'open', order_index: 0 },
+          { id: 'question-2', text: 'Unanswered?', type: 'open', order_index: 1 }
         ],
         error: null
       }
@@ -569,9 +579,13 @@ test('GET /api/attempts/:id — an in-scope attempt includes correctAnswer per a
       .get(`/api/attempts/${ATTEMPT_UUID}`)
       .set('Authorization', `Bearer ${plainAToken()}`)
     assert.equal(res.status, 200)
-    assert.equal(res.body.answers.length, 1)
+    // Every quiz question is listed, answered or not.
+    assert.equal(res.body.answers.length, 2)
     assert.equal(res.body.answers[0].correctAnswer, 'paris')
     assert.equal(res.body.answers[0].isCorrect, false)
+    assert.equal(res.body.answers[1].questionText, 'Unanswered?')
+    assert.equal(res.body.answers[1].answerText, null)
+    assert.equal(res.body.answers[1].isCorrect, null)
   } finally {
     restore()
   }
@@ -591,7 +605,8 @@ test('GET /api/attempts/:id — a superadmin can view a cross-store attempt', as
         error: null
       }
     },
-    { table: 'quiz_attempt_answers', result: { data: [], error: null } }
+    { table: 'quiz_attempt_answers', result: { data: [], error: null } },
+    { table: 'questions', result: { data: [], error: null } }
   ])
   try {
     const res = await request(buildApp())
@@ -599,6 +614,83 @@ test('GET /api/attempts/:id — a superadmin can view a cross-store attempt', as
       .set('Authorization', `Bearer ${superToken()}`)
     assert.equal(res.status, 200)
     assert.equal(res.body.user.puntoDeVenta, 'Campestre')
+  } finally {
+    restore()
+  }
+})
+
+const QUESTION_UUID = '88888888-8888-4888-8888-888888888888'
+const FINISHED_ATTEMPT = { id: ATTEMPT_UUID, quiz_id: 'q1', status: 'completed', total_questions: 4, user: { punto_de_venta: 'Cerritos' } }
+
+test('PATCH /api/attempts/:id/answers/:questionId — overrides the verdict and recomputes the score', async () => {
+  const restore = mockSupabaseSequence([
+    { table: 'admins', result: { data: PLAIN_A, error: null } },
+    { table: 'quiz_attempts', result: { data: FINISHED_ATTEMPT, error: null } },
+    { table: 'questions', result: { data: { id: QUESTION_UUID }, error: null } },
+    { table: 'quiz_attempt_answers', result: { data: null, error: null } },
+    { table: 'quiz_attempt_answers', result: { data: [{ is_correct: true }, { is_correct: true }, { is_correct: false }], error: null } },
+    { table: 'quiz_attempts', result: { data: null, error: null } }
+  ])
+  try {
+    const res = await request(buildApp())
+      .patch(`/api/attempts/${ATTEMPT_UUID}/answers/${QUESTION_UUID}`)
+      .set('Authorization', `Bearer ${plainAToken()}`)
+      .send({ isCorrect: true })
+    assert.equal(res.status, 200)
+    assert.deepEqual(res.body, { questionId: QUESTION_UUID, isCorrect: true, correctCount: 2, totalQuestions: 4, scorePercent: 50 })
+
+    const upsert = restore.calls.find((c) => c.method === 'upsert')
+    assert.deepEqual(upsert.args[0], { attempt_id: ATTEMPT_UUID, question_id: QUESTION_UUID, is_correct: true })
+    const update = restore.calls.find((c) => c.method === 'update')
+    assert.deepEqual(update.args[0], { correct_count: 2, score_percent: 50 })
+  } finally {
+    restore()
+  }
+})
+
+test('PATCH /api/attempts/:id/answers/:questionId — rejects a non-boolean isCorrect with 400', async () => {
+  const restore = mockSupabaseSequence([
+    { table: 'admins', result: { data: PLAIN_A, error: null } }
+  ])
+  try {
+    const res = await request(buildApp())
+      .patch(`/api/attempts/${ATTEMPT_UUID}/answers/${QUESTION_UUID}`)
+      .set('Authorization', `Bearer ${plainAToken()}`)
+      .send({ isCorrect: 'yes' })
+    assert.equal(res.status, 400)
+  } finally {
+    restore()
+  }
+})
+
+test('PATCH /api/attempts/:id/answers/:questionId — another store\'s attempt is a 404 for a plain admin', async () => {
+  const restore = mockSupabaseSequence([
+    { table: 'admins', result: { data: PLAIN_A, error: null } },
+    { table: 'quiz_attempts', result: { data: { ...FINISHED_ATTEMPT, user: { punto_de_venta: 'Campestre' } }, error: null } }
+  ])
+  try {
+    const res = await request(buildApp())
+      .patch(`/api/attempts/${ATTEMPT_UUID}/answers/${QUESTION_UUID}`)
+      .set('Authorization', `Bearer ${plainAToken()}`)
+      .send({ isCorrect: false })
+    assert.equal(res.status, 404)
+    assert.equal(restore.calls.some((c) => c.method === 'upsert'), false)
+  } finally {
+    restore()
+  }
+})
+
+test('PATCH /api/attempts/:id/answers/:questionId — an in-progress attempt is a 409', async () => {
+  const restore = mockSupabaseSequence([
+    { table: 'admins', result: { data: PLAIN_A, error: null } },
+    { table: 'quiz_attempts', result: { data: { ...FINISHED_ATTEMPT, status: 'in_progress' }, error: null } }
+  ])
+  try {
+    const res = await request(buildApp())
+      .patch(`/api/attempts/${ATTEMPT_UUID}/answers/${QUESTION_UUID}`)
+      .set('Authorization', `Bearer ${plainAToken()}`)
+      .send({ isCorrect: true })
+    assert.equal(res.status, 409)
   } finally {
     restore()
   }

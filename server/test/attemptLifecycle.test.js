@@ -345,7 +345,8 @@ test('attempt lifecycle — an in-progress attempt on the OLD cycle keeps its ow
         error: null
       }
     },
-    { table: 'quiz_attempt_answers', result: { data: [], error: null } }
+    { table: 'quiz_attempt_answers', result: { data: [], error: null } },
+    { table: 'questions', result: { data: [], error: null } }
   ])
   try {
     const res = await request(buildApp())
