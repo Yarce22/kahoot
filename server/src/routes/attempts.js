@@ -224,6 +224,7 @@ attemptsRouter.get('/:id', async (req, res, next) => {
   const answerByQuestion = Object.fromEntries((answers ?? []).map((a) => [a.question_id, a]))
   const questionIds = (questions ?? []).map((q) => q.id)
   let correctTextsByQuestion = {}
+  const optionTextById = {}
 
   if (questionIds.length > 0) {
     const { data: options, error: optionsError } = await supabase
@@ -234,6 +235,7 @@ attemptsRouter.get('/:id', async (req, res, next) => {
     if (optionsError) return next(optionsError)
 
     for (const opt of options ?? []) {
+      optionTextById[opt.id] = opt.text
       if (!opt.is_correct) continue
       if (!correctTextsByQuestion[opt.question_id]) correctTextsByQuestion[opt.question_id] = []
       correctTextsByQuestion[opt.question_id].push(opt.text)
@@ -248,7 +250,8 @@ attemptsRouter.get('/:id', async (req, res, next) => {
         questionId: q.id,
         questionText: q.text,
         questionType: q.type,
-        answerText: a?.answer_text ?? null,
+        // Single-choice answers store selected_option_id, not answer_text.
+        answerText: a?.answer_text ?? optionTextById[a?.selected_option_id] ?? null,
         isCorrect: a ? a.is_correct : null,
         correctAnswer: (correctTextsByQuestion[q.id] ?? []).join(', ') || null
       }

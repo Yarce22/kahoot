@@ -591,6 +591,45 @@ test('GET /api/attempts/:id — an in-scope attempt includes correctAnswer per a
   }
 })
 
+test('GET /api/attempts/:id — a single-choice answer shows the picked option text', async () => {
+  const restore = mockSupabaseSequence([
+    { table: 'admins', result: { data: PLAIN_A, error: null } },
+    {
+      table: 'quiz_attempts',
+      result: {
+        data: {
+          id: 'attempt-1', quiz_id: 'q1', cycle: 1, status: 'completed', total_questions: 1, correct_count: 0, score_percent: 0, started_at: 'x', submitted_at: 'y',
+          quiz: { id: 'q1', title: 'Quiz 1' },
+          user: { id: 'u1', full_name: 'U1', email: 'u1@x.com', punto_de_venta: 'Cerritos' }
+        },
+        error: null
+      }
+    },
+    { table: 'quiz_attempt_answers', result: { data: [{ question_id: 'question-1', answer_text: null, selected_option_id: 'opt-2', is_correct: false }], error: null } },
+    { table: 'questions', result: { data: [{ id: 'question-1', text: 'Capital of France?', type: 'closed', order_index: 0 }], error: null } },
+    {
+      table: 'answer_options',
+      result: {
+        data: [
+          { id: 'opt-1', question_id: 'question-1', text: 'Paris', is_correct: true },
+          { id: 'opt-2', question_id: 'question-1', text: 'Lyon', is_correct: false }
+        ],
+        error: null
+      }
+    }
+  ])
+  try {
+    const res = await request(buildApp())
+      .get(`/api/attempts/${ATTEMPT_UUID}`)
+      .set('Authorization', `Bearer ${plainAToken()}`)
+    assert.equal(res.status, 200)
+    assert.equal(res.body.answers[0].answerText, 'Lyon')
+    assert.equal(res.body.answers[0].correctAnswer, 'Paris')
+  } finally {
+    restore()
+  }
+})
+
 test('GET /api/attempts/:id — a superadmin can view a cross-store attempt', async () => {
   const restore = mockSupabaseSequence([
     { table: 'admins', result: { data: SUPER, error: null } },
