@@ -164,7 +164,7 @@ async function fetchGradingInputs(quizId, attemptId) {
 
   const { data: answerRows, error: answersError } = await supabase
     .from('quiz_attempt_answers')
-    .select('question_id, answer_text, is_correct, answered_at')
+    .select('question_id, answer_text, selected_option_id, is_correct, answered_at')
     .eq('attempt_id', attemptId)
 
   if (answersError) throw answersError
@@ -596,13 +596,26 @@ userQuizzesRouter.post('/attempts/:id/answers', async (req, res, next) => {
 // data. isCorrect IS included: it is the caller's OWN answer's verdict, not
 // an option-level `is_correct` — the one deliberate exception userSerializer
 // (design D5) documents as legitimate for a usuario's own result.
-function buildAnswersDetail(questions, answers) {
+async function buildAnswersDetail(questions, answers) {
   const byId = Object.fromEntries((questions ?? []).map((q) => [q.id, q]))
+  // Single-choice answers store selected_option_id, not answer_text: resolve
+  // the picked option's text (the caller's OWN pick, not correct-answer data).
+  const selectedIds = [...new Set((answers ?? []).map((a) => a.selected_option_id).filter(Boolean))]
+  let optionTextById = {}
+  if (selectedIds.length > 0) {
+    // Display-only lookup: on error the text stays null rather than failing a
+    // submit that has already been committed.
+    const { data: options } = await supabase
+      .from('answer_options')
+      .select('id, text')
+      .in('id', selectedIds)
+    optionTextById = Object.fromEntries((options ?? []).map((o) => [o.id, o.text]))
+  }
   return (answers ?? []).map((a) => ({
     questionId: a.question_id,
     questionText: byId[a.question_id]?.text ?? null,
     questionType: byId[a.question_id]?.type ?? null,
-    answerText: a.answer_text,
+    answerText: a.answer_text ?? optionTextById[a.selected_option_id] ?? null,
     isCorrect: a.is_correct
   }))
 }
@@ -711,7 +724,7 @@ userQuizzesRouter.post('/attempts/:id/submit', async (req, res, next) => {
       correctCount: graded.correctCount,
       scorePercent: graded.scorePercent,
       submittedAt: submittedAt.toISOString(),
-      answers: buildAnswersDetail(questions, allAnswerRows)
+      answers: await buildAnswersDetail(questions, allAnswerRows)
     }
   })
 })
@@ -749,10 +762,12 @@ userQuizzesRouter.get('/attempts/:id/result', async (req, res, next) => {
 
   const { data: answerRows, error: answersError } = await supabase
     .from('quiz_attempt_answers')
-    .select('question_id, answer_text, is_correct, answered_at')
+    .select('question_id, answer_text, selected_option_id, is_correct, answered_at')
     .eq('attempt_id', id)
 
   if (answersError) return next(answersError)
+
+  const answers = await buildAnswersDetail(questions, answerRows)
 
   res.json({
     result: {
@@ -762,7 +777,7 @@ userQuizzesRouter.get('/attempts/:id/result', async (req, res, next) => {
       correctCount: attempt.correct_count,
       scorePercent: attempt.score_percent,
       submittedAt: attempt.submitted_at,
-      answers: buildAnswersDetail(questions, answerRows)
+      answers
     }
   })
 })

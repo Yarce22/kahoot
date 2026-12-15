@@ -1401,20 +1401,22 @@ test('GET /api/user/attempts/:id/result — carries each answer\'s questionType,
       result: {
         data: [
           // Single-choice rows store selected_option_id, never answer_text.
-          { question_id: 'q1', answer_text: null, is_correct: true, answered_at: '2026-01-01T00:01:00.000Z' },
-          { question_id: 'q-deleted', answer_text: null, is_correct: false, answered_at: '2026-01-01T00:02:00.000Z' }
+          { question_id: 'q1', answer_text: null, selected_option_id: 'o1', is_correct: true, answered_at: '2026-01-01T00:01:00.000Z' },
+          { question_id: 'q-deleted', answer_text: null, selected_option_id: null, is_correct: false, answered_at: '2026-01-01T00:02:00.000Z' }
         ],
         error: null
       }
-    }
+    },
+    { table: 'answer_options', result: { data: [{ id: 'o1', text: 'Yes' }], error: null } }
   ])
   try {
     const res = await request(buildApp())
       .get(`/api/user/attempts/${ATTEMPT_UUID}/result`)
       .set('Authorization', `Bearer ${userToken()}`)
     assert.equal(res.status, 200)
+    // The single-choice pick is shown by its option text.
     assert.deepEqual(res.body.result.answers, [
-      { questionId: 'q1', questionText: 'Q1?', questionType: 'closed', answerText: null, isCorrect: true },
+      { questionId: 'q1', questionText: 'Q1?', questionType: 'closed', answerText: 'Yes', isCorrect: true },
       { questionId: 'q-deleted', questionText: null, questionType: null, answerText: null, isCorrect: false }
     ])
     const questionSelect = restore.calls.find((c) => c.table === 'questions' && c.method === 'select')
